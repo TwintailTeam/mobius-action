@@ -1,0 +1,35 @@
+name: Default games
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  encode:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [main]
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.branch }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.branch }}
+      - uses: TwintailTeam/mobius-action@v1.0.0
+        with:
+          configs: configs
+          repository: games
+      - env:
+          BRANCH: ${{ matrix.branch }}
+        run: |
+          git config user.name "Keqing"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A -- '*.ttm' repository.json
+          git diff --cached --quiet || { git commit -m "Automated: update game manifests" && git push origin "HEAD:$BRANCH"; }

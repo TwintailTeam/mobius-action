@@ -1,0 +1,150 @@
+name: mobius
+description: Automated workflow generator for Twintail Manifest V2 files
+
+inputs:
+  command:
+    description: encode, decode, extract or games
+    default: encode
+  biz:
+    description: Space separated biz ids, empty for all
+    default: ""
+  configs:
+    description: Config directory in the calling repository
+    default: configs
+  repository:
+    description: Repository, games or runners. Required for encode and decode
+    default: ""
+  out:
+    description: Directory holding the .ttm files and repository.json
+    default: .
+  provider:
+    description: Provider or provider/region, empty for all
+    default: ""
+  level:
+    description: Zstd level, empty for the mobius default
+    default: ""
+  fresh:
+    description: Replace manifests instead of appending
+    default: "false"
+  compact:
+    description: Compact JSON for extract
+    default: "false"
+  save-responses:
+    description: Directory to save API responses in
+    default: ""
+  offline:
+    description: Directory of saved API responses to use instead of the APIs
+    default: ""
+  json-out:
+    description: Directory to write decoded JSON files to
+    default: ""
+  message:
+    description: Proto message for decode, empty for the mobius default
+    default: ""
+  fail-on-error:
+    description: Fail the step when a provider still fails after its retry
+    default: "false"
+  mobius-repository:
+    description: GitHub repository that publishes mobius releases
+    default: TwintailTeam/mobius
+
+outputs:
+  failed:
+    description: true when a provider failed
+    value: ${{ steps.mobius.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: "27"
+        java-package: jre
+
+    - name: Download mobius
+      shell: bash
+      env:
+        REPO: ${{ inputs.mobius-repository }}
+        TAG: ${{ github.action_ref }}
+      run: curl -fsSL -o "$RUNNER_TEMP/mobius.jar" "https://github.com/$REPO/releases/download/$TAG/mobius.jar"
+
+    - name: Run mobius
+      id: mobius
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        BIZ: ${{ inputs.biz }}
+        CONFIGS: ${{ inputs.configs }}
+        REPOSITORY: ${{ inputs.repository }}
+        OUT: ${{ inputs.out }}
+        PROVIDER: ${{ inputs.provider }}
+        LEVEL: ${{ inputs.level }}
+        FRESH: ${{ inputs.fresh }}
+        COMPACT: ${{ inputs.compact }}
+        SAVE_RESPONSES: ${{ inputs.save-responses }}
+        OFFLINE: ${{ inputs.offline }}
+        JSON_OUT: ${{ inputs.json-out }}
+        MESSAGE: ${{ inputs.message }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        case "$COMMAND" in
+          encode|decode|extract|games) ;;
+          *) echo "::error::mobius-action: unknown command '$COMMAND'"; exit 1 ;;
+        esac
+        read -ra biz <<< "$BIZ"
+        args=("$COMMAND" "${biz[@]}")
+        [ "$COMMAND" != decode ] && args+=(--configs "$(realpath "$CONFIGS")")
+        [ -n "$REPOSITORY" ] && args+=(--repository "$REPOSITORY")
+        [ -n "$LEVEL" ] && args+=(--level "$LEVEL")
+        [ "$FRESH" = "true" ] && args+=(--fresh)
+        [ "$COMPACT" = "true" ] && args+=(--compact)
+        [ -n "$SAVE_RESPONSES" ] && args+=(--save-responses "$(realpath -m "$SAVE_RESPONSES")")
+        [ -n "$OFFLINE" ] && args+=(--offline "$(realpath "$OFFLINE")")
+        [ -n "$JSON_OUT" ] && args+=(--json-out "$(realpath -m "$JSON_OUT")")
+        [ -n "$MESSAGE" ] && args+=(--message "$MESSAGE")
+
+        flat=false
+        if [ "$COMMAND" = encode ] || [ "$COMMAND" = decode ]; then
+          if [ -z "$REPOSITORY" ]; then
+            echo "::error::mobius-action: $COMMAND needs repository"
+            exit 1
+          fi
+          dir="$(realpath -m "$OUT")"
+          work="$RUNNER_TEMP/mobius-out"
+          rm -rf "$work"
+          mkdir -p "$work/$REPOSITORY" "$dir"
+          shopt -s nullglob
+          for f in "$dir"/*.ttm "$dir"/repository.json; do cp "$f" "$work/$REPOSITORY/"; done
+          args+=(--out "$work")
+          flat=true
+        fi
+
+        first=("${args[@]}")
+        [ -n "$PROVIDER" ] && first+=(--provider "$PROVIDER")
+        log="$RUNNER_TEMP/mobius.log"
+        java -jar "$RUNNER_TEMP/mobius.jar" "${first[@]}" 2>&1 | tee "$log"
+        status=${PIPESTATUS[0]}
+        still=()
+        if [ "$status" != 0 ]; then
+          retry=""
+          [ "$COMMAND" != decode ] && retry=$(sed -n 's/^failed providers: //p' "$log" | tr -d ',')
+          [ -z "$retry" ] && still+=("mobius exited $status")
+          for p in $retry; do
+            sleep 15
+            echo "retrying $p alone"
+            java -jar "$RUNNER_TEMP/mobius.jar" "${args[@]}" --provider "$p" || still+=("$p")
+          done
+        fi
+
+        if [ "$flat" = "true" ] && [ "$COMMAND" = encode ]; then
+          for f in "$work/$REPOSITORY"/*; do cp "$f" "$dir/"; done
+        fi
+        if [ ${#still[@]} -eq 0 ]; then
+          echo "failed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "failed=true" >> "$GITHUB_OUTPUT"
+        echo "::warning::mobius: still failing: ${still[*]}"
+        [ "$FAIL_ON_ERROR" = "true" ] && exit 1
+        exit 0
