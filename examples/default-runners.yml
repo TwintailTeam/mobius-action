@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: ${{ fromJSON(inputs.branch && format('["{0}"]', inputs.branch) || '["linux"]') }}
+        branch: ${{ fromJSON((inputs.branch || github.ref_name != 'main') && format('["{0}"]', inputs.branch || github.ref_name) || '["linux"]') }}
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.branch }}
       cancel-in-progress: false
