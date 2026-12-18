@@ -123,8 +123,8 @@ runs:
         first=("${args[@]}")
         [ -n "$PROVIDER" ] && first+=(--provider "$PROVIDER")
         log="$RUNNER_TEMP/mobius.log"
-        java -jar "$RUNNER_TEMP/mobius.jar" "${first[@]}" 2>&1 | tee "$log"
-        status=${PIPESTATUS[0]}
+        status=0
+        java -jar "$RUNNER_TEMP/mobius.jar" "${first[@]}" 2>&1 | tee "$log" || status=$?
         still=()
         if [ "$status" != 0 ]; then
           retry=""
