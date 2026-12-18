@@ -15,7 +15,7 @@ Workflow:
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: TwintailTeam/mobius-action@v1.0.0
+- uses: TwintailTeam/mobius-action@v1.0.1
   with:
     configs: configs
     repository: games
